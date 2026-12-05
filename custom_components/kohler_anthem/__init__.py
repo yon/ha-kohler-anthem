@@ -100,9 +100,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # Pre-0.2.0 config entry — needs reauth to seed the refresh token
         # before /commands/* writes will work.
         raise ConfigEntryAuthFailed(
-            "No b2c_refresh_token configured. Run "
-            "`python -m kohler_anthem.b2c_signin` and paste the result "
-            "into the integration's reauth prompt."
+            "No b2c_refresh_token configured. Follow the steps in the "
+            "integration's reauth prompt."
         )
 
     config = KohlerConfig(

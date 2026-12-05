@@ -35,9 +35,9 @@ class _ValidationDone(Exception):
 # Kohler's backend now rejects ROPC-policy tokens on those endpoints with 403;
 # B2C_1A_signin policy tokens are the only ones accepted. Seed once per account:
 #
-#   python -m kohler_anthem.b2c_signin url        # opens browser
+#   python3 src/kohler_anthem/b2c_signin.py url        # in a kohler-anthem clone
 #   # sign in, copy msauth:// URL from address bar
-#   python -m kohler_anthem.b2c_signin exchange '<url>'
+#   python3 src/kohler_anthem/b2c_signin.py exchange '<url>'
 #
 # The second command prints the refresh_token; paste it into the form.
 STEP_USER_DATA_SCHEMA = vol.Schema(

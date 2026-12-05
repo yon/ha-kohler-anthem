@@ -18,12 +18,12 @@
           "client_id": "OAuth client ID (from APK)",
           "apim_subscription_key": "Azure API Management key (from mitmproxy)",
           "api_resource": "API resource identifier (from APK)",
-          "b2c_refresh_token": "Required for outlet/valve/preset writes. Run `python -m kohler_anthem.b2c_signin url` in a Python venv with kohler-anthem installed, sign in via the browser, copy the msauth:// URL from the address bar, then run `python -m kohler_anthem.b2c_signin exchange '<url>'` to print the refresh token. Paste the result here."
+          "b2c_refresh_token": "Required for outlet/valve/preset writes. From a clone of https://github.com/yon/kohler-anthem, run `python3 src/kohler_anthem/b2c_signin.py url`, sign in via the browser, copy the full msauth:// address (if the address bar does not show it, look in the browser's developer console), then run `python3 src/kohler_anthem/b2c_signin.py exchange \"PASTED_ADDRESS\"` and paste the printed refresh token here."
         }
       },
       "reauth_confirm": {
         "title": "Kohler Anthem — Refresh Token Expired",
-        "description": "Your B2C refresh token was rejected. Run `python -m kohler_anthem.b2c_signin url` and `exchange` again, then paste the new refresh token below.",
+        "description": "Your B2C refresh token was rejected. From a clone of https://github.com/yon/kohler-anthem, run `python3 src/kohler_anthem/b2c_signin.py url`, sign in via the browser, copy the full msauth:// address (if the address bar does not show it, look in the browser's developer console), then run `python3 src/kohler_anthem/b2c_signin.py exchange \"PASTED_ADDRESS\"` and paste the printed refresh token below.",
         "data": {
           "b2c_refresh_token": "B2C Refresh Token"
         }
