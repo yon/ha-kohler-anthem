@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from datetime import timedelta
 from typing import Any
 
@@ -33,6 +34,10 @@ from kohler_anthem.models import DeviceState
 from kohler_anthem.mqtt import KohlerMqttClient
 
 _LOGGER = logging.getLogger(__name__)
+
+# The B2C refresh_token expires 90 days after it is issued, and is only
+# replaced when used. Commands may be rare, so renew it on a timer too.
+B2C_RENEW_INTERVAL = 24 * 60 * 60
 
 PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,
@@ -147,8 +152,29 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "devices": devices,
     }
 
+    next_b2c_renewal = 0.0
+
+    async def _renew_b2c_token() -> None:
+        """Rotate the command token daily; prompt for reauth if it is dead."""
+        nonlocal next_b2c_renewal
+        if time.monotonic() < next_b2c_renewal:
+            return
+        try:
+            # No public API for forcing a refresh in kohler-anthem 0.2.0
+            await client._b2c_auth.refresh(client._session)
+        except AuthenticationError as err:
+            if err.status_code != 400:
+                _LOGGER.warning("Could not renew B2C token, will retry: %s", err)
+                return
+            # Reads use a separate login and still work, so start reauth
+            # without failing the update
+            _LOGGER.error("B2C refresh_token rejected, reauth required: %s", err)
+            entry.async_start_reauth(hass)
+        next_b2c_renewal = time.monotonic() + B2C_RENEW_INTERVAL
+
     async def async_update_data() -> dict[str, Any]:
         """Fetch data from API."""
+        await _renew_b2c_token()
         try:
             states: dict[str, DeviceState] = {}
             for device in devices:
