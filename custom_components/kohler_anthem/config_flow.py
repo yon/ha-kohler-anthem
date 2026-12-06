@@ -23,7 +23,11 @@ from .const import (
     DOMAIN,
 )
 from kohler_anthem import KohlerAnthemClient, KohlerConfig
-from kohler_anthem.exceptions import AuthenticationError, KohlerAnthemError
+from kohler_anthem.exceptions import (
+    AuthenticationError,
+    KohlerAnthemError,
+    SignInError,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -31,15 +35,6 @@ _LOGGER = logging.getLogger(__name__)
 class _ValidationDone(Exception):
     """Internal sentinel: validation finished (success or specific error already set)."""
 
-# Required for /commands/* writes (outlet on/off, presets, warmup, …).
-# Kohler's backend now rejects ROPC-policy tokens on those endpoints with 403;
-# B2C_1A_signin policy tokens are the only ones accepted. Seed once per account:
-#
-#   python3 src/kohler_anthem/b2c_signin.py url        # in a kohler-anthem clone
-#   # sign in, copy msauth:// URL from address bar
-#   python3 src/kohler_anthem/b2c_signin.py exchange '<url>'
-#
-# The second command prints the refresh_token; paste it into the form.
 STEP_USER_DATA_SCHEMA = vol.Schema(
     {
         vol.Required(CONF_USERNAME): cv.string,
@@ -47,13 +42,14 @@ STEP_USER_DATA_SCHEMA = vol.Schema(
         vol.Required(CONF_CLIENT_ID): cv.string,
         vol.Required(CONF_APIM_KEY): cv.string,
         vol.Required(CONF_API_RESOURCE): cv.string,
-        vol.Required(CONF_B2C_REFRESH_TOKEN): cv.string,
     }
 )
 
 STEP_REAUTH_DATA_SCHEMA = vol.Schema(
     {
-        vol.Required(CONF_B2C_REFRESH_TOKEN): cv.string,
+        vol.Required(CONF_PASSWORD): cv.string,
+        # Fallback for when the automatic sign-in stops working
+        vol.Optional(CONF_B2C_REFRESH_TOKEN): cv.string,
     }
 )
 
@@ -86,7 +82,7 @@ class KohlerAnthemConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_reauth(
         self, entry_data: dict[str, Any]
     ) -> FlowResult:
-        """Triggered when the stored b2c_refresh_token is revoked/expired."""
+        """Triggered when Kohler no longer accepts the stored credentials."""
         self._reauth_entry = self.hass.config_entries.async_get_entry(
             self.context["entry_id"]
         )
@@ -95,36 +91,41 @@ class KohlerAnthemConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_reauth_confirm(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
-        """Re-prompt the user for just the b2c_refresh_token field."""
+        """Ask for the password again and sign in with it."""
         errors: dict[str, str] = {}
         entry = self._reauth_entry
         assert entry is not None
 
         if user_input is not None:
-            # Validate the new refresh_token by trying a silent refresh
-            new_token = user_input[CONF_B2C_REFRESH_TOKEN]
             config = KohlerConfig(
                 username=entry.data[CONF_USERNAME],
-                password=entry.data[CONF_PASSWORD],
+                password=user_input[CONF_PASSWORD],
                 client_id=entry.data[CONF_CLIENT_ID],
                 apim_subscription_key=entry.data[CONF_APIM_KEY],
                 api_resource=entry.data[CONF_API_RESOURCE],
-                b2c_refresh_token=new_token,
+                b2c_refresh_token=user_input.get(CONF_B2C_REFRESH_TOKEN),
             )
             try:
                 async with KohlerAnthemClient(config) as client:
-                    await client._b2c_auth.refresh(client._session)
-                    rotated = client.b2c_refresh_token or new_token
+                    await client.renew_command_token()
+                    token = client.b2c_refresh_token
+            except SignInError as err:
+                _LOGGER.error("Automatic sign-in failed: %s", err)
+                errors["base"] = "sign_in_failed"
             except AuthenticationError as err:
-                _LOGGER.error("Reauth refresh_token rejected: %s", err)
-                errors[CONF_B2C_REFRESH_TOKEN] = "invalid_b2c_refresh_token"
+                _LOGGER.error("Reauth rejected: %s", err)
+                errors["base"] = "invalid_auth"
             except KohlerAnthemError as err:
                 _LOGGER.error("Reauth network error: %s", err)
                 errors["base"] = "cannot_connect"
             else:
                 self.hass.config_entries.async_update_entry(
                     entry,
-                    data={**entry.data, CONF_B2C_REFRESH_TOKEN: rotated},
+                    data={
+                        **entry.data,
+                        CONF_PASSWORD: user_input[CONF_PASSWORD],
+                        CONF_B2C_REFRESH_TOKEN: token,
+                    },
                 )
                 await self.hass.config_entries.async_reload(entry.entry_id)
                 return self.async_abort(reason="reauth_successful")
@@ -169,17 +170,8 @@ class KohlerAnthemConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         tenant_id,
                     )
 
-                # Validate the B2C refresh_token by triggering a silent refresh.
-                # If the token is bad, this raises AuthenticationError. If good,
-                # we capture the rotated refresh_token to persist.
-                rotated_token: str | None = None
-                try:
-                    await client._b2c_auth.refresh(client._session)
-                    rotated_token = client.b2c_refresh_token
-                except AuthenticationError as err:
-                    _LOGGER.error("B2C refresh_token rejected: %s", err)
-                    errors[CONF_B2C_REFRESH_TOKEN] = "invalid_b2c_refresh_token"
-                    raise _ValidationDone from err
+                # Signs in unless YAML supplied a token that still works
+                await client.renew_command_token()
 
                 await self.async_set_unique_id(user_input[CONF_USERNAME].lower())
                 self._abort_if_unique_id_configured()
@@ -189,14 +181,15 @@ class KohlerAnthemConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     data={
                         **user_input,
                         CONF_TENANT_ID: tenant_id,
-                        # Persist the rotated value so HA's next start has it
-                        CONF_B2C_REFRESH_TOKEN: rotated_token
-                        or user_input[CONF_B2C_REFRESH_TOKEN],
+                        CONF_B2C_REFRESH_TOKEN: client.b2c_refresh_token,
                     },
                 )
 
         except _ValidationDone:
             pass
+        except SignInError as err:
+            _LOGGER.error("Automatic sign-in failed: %s", err)
+            errors["base"] = "sign_in_failed"
         except AuthenticationError as err:
             _LOGGER.error("Authentication failed: %s", err)
             errors["base"] = "invalid_auth"

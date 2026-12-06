@@ -7,7 +7,7 @@ CONF_API_RESOURCE = "api_resource"
 CONF_APIM_KEY = "apim_subscription_key"
 CONF_CLIENT_ID = "client_id"
 CONF_TENANT_ID = "tenant_id"
-# Required for /commands/* writes. Seeded by kohler-anthem's b2c_signin.py.
+# Required for /commands/* writes. Obtained by signing in automatically.
 CONF_B2C_REFRESH_TOKEN = "b2c_refresh_token"
 
 # Defaults

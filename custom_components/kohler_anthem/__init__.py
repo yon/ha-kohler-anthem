@@ -29,13 +29,18 @@ from .const import (
     DOMAIN,
 )
 from kohler_anthem import KohlerAnthemClient, KohlerConfig
-from kohler_anthem.exceptions import AuthenticationError, KohlerAnthemError
+from kohler_anthem.exceptions import (
+    AuthenticationError,
+    InvalidCredentialsError,
+    KohlerAnthemError,
+    SignInError,
+)
 from kohler_anthem.models import DeviceState
 from kohler_anthem.mqtt import KohlerMqttClient
 
 _LOGGER = logging.getLogger(__name__)
 
-# The B2C refresh_token expires 90 days after it is issued, and is only
+# The command token expires 90 days after it is issued, and is only
 # replaced when used. Commands may be rare, so renew it on a timer too.
 B2C_RENEW_INTERVAL = 24 * 60 * 60
 
@@ -57,9 +62,7 @@ CONFIG_SCHEMA = vol.Schema(
                 vol.Required(CONF_CLIENT_ID): cv.string,
                 vol.Required(CONF_APIM_KEY): cv.string,
                 vol.Required(CONF_API_RESOURCE): cv.string,
-                # Optional in YAML so existing configs keep importing cleanly.
-                # If absent, async_setup_entry raises ConfigEntryAuthFailed and
-                # HA prompts the user to reauth with a freshly-captured token.
+                # Normally obtained automatically by signing in
                 vol.Optional(CONF_B2C_REFRESH_TOKEN): cv.string,
             }
         )
@@ -95,22 +98,13 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Kohler Anthem from a config entry."""
-    b2c_refresh_token = entry.data.get(CONF_B2C_REFRESH_TOKEN)
-    if not b2c_refresh_token:
-        # Pre-0.2.0 config entry — needs reauth to seed the refresh token
-        # before /commands/* writes will work.
-        raise ConfigEntryAuthFailed(
-            "No b2c_refresh_token configured. Follow the steps in the "
-            "integration's reauth prompt."
-        )
-
     config = KohlerConfig(
         username=entry.data[CONF_USERNAME],
         password=entry.data[CONF_PASSWORD],
         client_id=entry.data[CONF_CLIENT_ID],
         apim_subscription_key=entry.data[CONF_APIM_KEY],
         api_resource=entry.data[CONF_API_RESOURCE],
-        b2c_refresh_token=b2c_refresh_token,
+        b2c_refresh_token=entry.data.get(CONF_B2C_REFRESH_TOKEN),
     )
     tenant_id = entry.data[CONF_TENANT_ID]
 
@@ -126,7 +120,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         return False
 
     def _persist_rotated_refresh_token() -> None:
-        """B2C rotates the refresh_token on each silent refresh; persist it."""
+        """Save the command token, which changes on every renewal."""
         rotated = client.b2c_refresh_token
         if rotated and rotated != entry.data.get(CONF_B2C_REFRESH_TOKEN):
             hass.config_entries.async_update_entry(
@@ -154,21 +148,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     next_b2c_renewal = 0.0
 
     async def _renew_b2c_token() -> None:
-        """Rotate the command token daily; prompt for reauth if it is dead."""
+        """Renew the command token daily, signing in again if needed."""
         nonlocal next_b2c_renewal
         if time.monotonic() < next_b2c_renewal:
             return
         try:
-            # No public API for forcing a refresh in kohler-anthem 0.2.0
-            await client._b2c_auth.refresh(client._session)
-        except AuthenticationError as err:
-            if err.status_code != 400:
-                _LOGGER.warning("Could not renew B2C token, will retry: %s", err)
-                return
-            # Reads use a separate login and still work, so start reauth
-            # without failing the update
-            _LOGGER.error("B2C refresh_token rejected, reauth required: %s", err)
+            await client.renew_command_token()
+        except (InvalidCredentialsError, SignInError) as err:
+            # Reads may still work, so start reauth without failing the update
+            _LOGGER.error("Automatic sign-in failed, reauth required: %s", err)
             entry.async_start_reauth(hass)
+        except AuthenticationError as err:
+            _LOGGER.warning("Could not renew command token, will retry: %s", err)
+            return
         next_b2c_renewal = time.monotonic() + B2C_RENEW_INTERVAL
 
     async def async_update_data() -> dict[str, Any]:
